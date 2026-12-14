@@ -1265,7 +1265,7 @@
         <div class="hero-left">
             <div class="hero-pill">
                 <span class="hero-pill-dot"></span>
-                <span>ORDYN v0.1.0 Sovereign Architecture</span>
+                <span>ORDYN v0.1.0 • Capability-Secure Language &amp; AI Agent Sandbox</span>
             </div>
             <h1 class="hero-headline">
                 Security by construction.<br>
@@ -1273,7 +1273,7 @@
                 Verified by proof.
             </h1>
             <p class="hero-description">
-                ORDYN is an open-source programming language engineered with zero ambient authority, compile-time Presburger SMT contract proofs, and deterministic fuel quotas. Untrusted dependencies and AI-generated code cannot secretly open sockets or leak secrets.
+                Let AI agents and plugins execute business logic safely inside your existing Python, Node.js, or Rust stack. ORDYN enforces zero ambient authority, single-use <code>linear</code> capabilities, compile-time <code>QF_LIA</code> linear integer contract proofs, and deterministic instruction fuel quotas.
             </p>
             <div class="hero-cta-row">
                 <a href="#install" class="btn-main-cta">
@@ -1289,7 +1289,7 @@
                 </div>
                 <div class="hero-meta-badge">
                     <svg fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-                    <span>Presburger SMT Prover</span>
+                    <span>QF_LIA Contract Prover</span>
                 </div>
                 <div class="hero-meta-badge">
                     <svg fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
@@ -2127,29 +2127,35 @@ ordyn build main.ordyn --output target/service.wasm</code></pre>
     <script>
         const TRACK_DATA = {
             agent: {
-                filename: 'agent_sandbox.ordyn',
-                code: `// Sovereign AI Agent Confined Sandbox
-capability ModelInvocation { provider: String; max_tokens: Int; }
-capability WorkspaceWrite { sandbox_dir: String; }
+                filename: 'ai_agent_tool_sandbox.ordyn',
+                code: `// AI Agent Single-Use Refund Tool Sandbox (Zero Ambient Authority)
+linear capability SingleRefundToken { ticket_id: String; max_cents: Int; }
+capability CryptoHash { algorithm: String; }
+capability StorageWrite { path_prefix: String; }
+capability StorageRead { path_prefix: String; }
 
-entity AgentSession {
-    let session_id: String;
-    mut tool_invocations: Int;
+entity SupportAgentSandbox {
+    mut remaining_budget_cents: Int;
+    mut refunds_executed: Int;
 
-    pub fn execute_tool(tool_name: String) -> Bool with [WorkspaceWrite]
-        requires tool_name != ""
-        ensures self.tool_invocations == old(self.tool_invocations) + 1
+    pub fn issue_refund(amount_cents: Int) -> Result<Int, String>
+        requires amount_cents > 0 && amount_cents <= 5000 && amount_cents <= self.remaining_budget_cents
+        ensures self.remaining_budget_cents == old(self.remaining_budget_cents) - amount_cents
+        ensures self.remaining_budget_cents >= 0
+        ensures self.refunds_executed == old(self.refunds_executed) + 1
     {
-        self.tool_invocations = self.tool_invocations + 1;
-        return true;
+        self.remaining_budget_cents = self.remaining_budget_cents - amount_cents;
+        self.refunds_executed = self.refunds_executed + 1;
+        return Ok(self.remaining_budget_cents);
     }
 }
 
-boundary AgentSandboxBoundary {
-    grant ModelInvocation { provider: "Claude", max_tokens: 4096 };
-    grant WorkspaceWrite { sandbox_dir: "/tmp/agent_sandbox" };
-    quota { memory_limit: 256; fuel_limit: 5000000; }
-    bind AgentSession;
+boundary ConfinedAgentBoundary {
+    grant CryptoHash { algorithm: "SHA-256" };
+    grant StorageWrite { path_prefix: "receipts/" };
+    grant StorageRead { path_prefix: "receipts/" };
+    quota { memory_limit: 32; fuel_limit: 50000; }
+    bind SupportAgentSandbox;
 }`
             },
             ledger: {
@@ -2305,13 +2311,17 @@ boundary MainCliBoundary {
 
             if (result) {
                 if (result.success) {
+                    const stageLines = (result.stages || []).map((s, idx) =>
+                        `<div style="color: #059669;">[${idx + 1}/${result.stages.length}] ${s.name}: ${s.details}</div>`
+                    ).join('');
+                    const proofLines = (result.smt_proofs || []).map(p =>
+                        `<div style="color: #2563eb;">  • ${p}</div>`
+                    ).join('');
                     consoleEl.innerHTML = `
-                        <div style="color: #059669; font-weight: 700;">[OK - ${elapsedUs} &micro;s] In-Browser WebAssembly Verification Succeeded</div>
-                        <div style="color: #2563eb;">[1/4] Pratt Parser: Parsed ${result.total_declarations || 6} Declarations in single-pass.</div>
-                        <div style="color: #059669;">[2/4] Type Lattice &amp; Contracts: Pre/post-conditions mathematically sound.</div>
-                        <div style="color: #059669;">[3/4] Algebraic Effect Lattice: Zero Ambient Leaks (Effects strictly contained).</div>
-                        <div style="color: #2563eb;">[4/4] WebAssembly Core: Fuel governor configured (5,000,000 units budgeted).</div>
-                        <div style="color: #0f172a; margin-top: 6px; font-weight: 600;">Status: Verified &amp; Sound. Execution Ready.</div>
+                        <div style="color: #059669; font-weight: 700;">[OK - ${elapsedUs} &micro;s] Live In-Browser WebAssembly Verification Succeeded</div>
+                        ${stageLines}
+                        ${proofLines}
+                        <div style="color: #0f172a; margin-top: 6px; font-weight: 600;">Status: Verified &amp; Compiled (${result.wasm_bytes_len || 0} bytes WASM 1.0 Core emitted).</div>
                     `;
                 } else {
                     consoleEl.innerHTML = `
