@@ -253,11 +253,18 @@ pub struct ClockEngine;
 impl ClockEngine {
     /// Monotonic timestamp in microseconds since UNIX epoch.
     pub fn now_micros() -> u64 {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as u64
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_micros() as u64
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            1_731_800_000_000_000
+        }
     }
 }
 

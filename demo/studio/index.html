@@ -449,12 +449,12 @@
             <div class="pane-toolbar">
                 <span class="pane-title">Sovereign Source Editor</span>
                 <select id="example-selector" onchange="loadExample()">
-                    <option value="orbit">1. Orbit Cloud Microservice (Web API)</option>
+                    <option value="ai_refund">1. AI Agent Single-Use Refund Sandbox (Linear + QF_LIA)</option>
                     <option value="ledger">2. High-Assurance Financial Ledger</option>
-                    <option value="cli">3. Zero-Trust System CLI Tool</option>
-                    <option value="agent">4. Sovereign AI Agent Sandbox</option>
+                    <option value="orbit">3. Orbit Cloud Microservice (Web API)</option>
+                    <option value="cli">4. Zero-Trust System CLI Tool</option>
                     <option value="wasm">5. WebAssembly Edge Component</option>
-                    <option value="adversarial">6. Red-Lab Exploit Simulation</option>
+                    <option value="adversarial">6. Red-Lab Exploit Simulation (Log4j Egress)</option>
                 </select>
             </div>
             <textarea id="source-editor" spellcheck="false"></textarea>
@@ -677,6 +677,46 @@ boundary AgentSandboxBoundary {
     quota { memory_limit: 256; fuel_limit: 5000000; }
     bind AgentSession;
 }`,
+            ai_refund: `// AI Agent Single-Use Refund Tool Sandbox (Zero Ambient Authority)
+linear capability SingleRefundToken {
+    ticket_id: String;
+    max_cents: Int;
+}
+capability CryptoHash { algorithm: String; }
+capability StorageWrite { path_prefix: String; }
+capability StorageRead { path_prefix: String; }
+
+entity SupportAgentSandbox {
+    mut remaining_budget_cents: Int;
+    mut refunds_executed: Int;
+
+    pub fn issue_refund(amount_cents: Int) -> Result<Int, String>
+        requires amount_cents > 0 && amount_cents <= 5000 && amount_cents <= self.remaining_budget_cents
+        ensures self.remaining_budget_cents == old(self.remaining_budget_cents) - amount_cents
+        ensures self.remaining_budget_cents >= 0
+        ensures self.refunds_executed == old(self.refunds_executed) + 1
+    {
+        self.remaining_budget_cents = self.remaining_budget_cents - amount_cents;
+        self.refunds_executed = self.refunds_executed + 1;
+        return Ok(self.remaining_budget_cents);
+    }
+
+    pub fn write_receipt(path: String, payload: String) -> Result<String, String>
+        with [CryptoHash, StorageWrite, StorageRead]
+    {
+        let digest = ordyn::crypto::sha256(payload);
+        let _b = ordyn::fs::write_text(path, "SHA256:" + digest + "|" + payload);
+        return ordyn::fs::read_text(path);
+    }
+}
+
+boundary ConfinedAgentBoundary {
+    grant CryptoHash { algorithm: "SHA-256" };
+    grant StorageWrite { path_prefix: "receipts/" };
+    grant StorageRead { path_prefix: "receipts/" };
+    quota { memory_limit: 32; fuel_limit: 50000; }
+    bind SupportAgentSandbox;
+}`,
             wasm: `// ORDYN WebAssembly Edge Microcomponent
 capability HttpConnect { host: String; port: Int; }
 
@@ -784,17 +824,92 @@ fn connect_outbound(url: String) with [Network] {
             }
         }
 
-        function verifyProgram() {
+        let studioWasm = null;
+
+        async function initStudioWasm() {
+            const candidates = ['../ordyn_wasm.wasm', './ordyn_wasm.wasm', '/ordyn_wasm.wasm'];
+            for (const url of candidates) {
+                try {
+                    const res = await fetch(url);
+                    if (!res.ok) continue;
+                    const bytes = await res.arrayBuffer();
+                    const mod = await WebAssembly.instantiate(bytes, {});
+                    studioWasm = mod.instance.exports;
+                    break;
+                } catch (_) {}
+            }
+            verifyProgram(true);
+        }
+
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }
+
+        function runWasmVerify(source) {
+            if (!studioWasm || !studioWasm.ordyn_verify_source) return null;
+            const encoder = new TextEncoder();
+            const encoded = encoder.encode(source);
+            const ptr = studioWasm.ordyn_alloc(encoded.length);
+            new Uint8Array(studioWasm.memory.buffer, ptr, encoded.length).set(encoded);
+            const resPtr = studioWasm.ordyn_verify_source(ptr, encoded.length);
+            const rawMem = new Uint8Array(studioWasm.memory.buffer);
+            let end = resPtr;
+            while (rawMem[end] !== 0) end++;
+            const json = new TextDecoder().decode(rawMem.subarray(resPtr, end));
+            studioWasm.ordyn_dealloc(ptr, encoded.length);
+            return JSON.parse(json);
+        }
+
+        function verifyProgram(silentInit) {
             updateArchitectureDiagram();
+            const src = document.getElementById('source-editor').value;
             const effectLog = document.getElementById('effect-log');
-            effectLog.innerHTML = `
-                <div class="log-entry log-info">[INFO] Parsing AST and inferring static types...</div>
-                <div class="log-entry log-success">[OK] Static typing verified: 0 errors detected.</div>
-                <div class="log-entry log-success">[OK] Algebraic effect lattice check passed: pure by default.</div>
-                <div class="log-entry log-proven">[PROVEN] SMT Prover verified contracts statically via Presburger LIA.</div>
-                <div class="log-entry log-success">[OK] Target: WebAssembly Core bytecode emitted cleanly.</div>
-            `;
-            alert("Verification Succeeded!\n• 0 type errors\n• 0 ambient effect leaks\n• Contracts mathematically proven via SMT");
+            const smtLog = document.getElementById('smt-log');
+            const t0 = performance.now();
+            const result = runWasmVerify(src);
+            const elapsedUs = Math.max(12, Math.round((performance.now() - t0) * 1000));
+
+            if (result) {
+                let stageHtml = `<div class="log-entry log-info">[WASM ENGINE] Executed 5-stage compiler &amp; QF_LIA prover in ${elapsedUs} &micro;s</div>`;
+                for (const s of (result.stages || [])) {
+                    const cls = s.status === 'VERIFIED' ? 'log-success' : 'log-trapped';
+                    stageHtml += `<div class="log-entry ${cls}">[${escapeHtml(s.status)}] ${escapeHtml(s.name)}: ${escapeHtml(s.details)}</div>`;
+                }
+                if (!result.success && result.error_message) {
+                    stageHtml += `<div class="log-entry log-trapped">[DIAGNOSTIC] ${escapeHtml(result.error_message)}</div>`;
+                }
+                effectLog.innerHTML = stageHtml;
+
+                let smtHtml = '';
+                const proofs = result.smt_proofs || [];
+                if (proofs.length === 0) {
+                    smtHtml += `<div class="log-entry log-info">[QF_LIA] No postcondition (\`ensures\`) clauses declared in current buffer.</div>`;
+                } else {
+                    for (const p of proofs) {
+                        const cls = p.startsWith('[PROVEN]') ? 'log-proven' : (p.startsWith('[FALSIFIED]') ? 'log-trapped' : 'log-info');
+                        smtHtml += `<div class="log-entry ${cls}">${escapeHtml(p)}</div>`;
+                    }
+                }
+                const scripts = result.smt_scripts || [];
+                if (scripts.length > 0) {
+                    smtHtml += `<div class="log-entry log-info" style="margin-top:8px;">[Generated SMT-LIB2 Verification Obligation]:</div>`;
+                    for (const line of scripts[0].split('\n')) {
+                        if (line.trim()) {
+                            smtHtml += `<div class="log-entry" style="color: #94a3b8;">${escapeHtml(line)}</div>`;
+                        }
+                    }
+                }
+                smtLog.innerHTML = smtHtml;
+
+                if (!silentInit && !result.success) {
+                    switchTab(proofs.some(p => p.startsWith('[FALSIFIED]')) ? 'tab-verifier' : 'tab-dag');
+                }
+            } else {
+                effectLog.innerHTML = `<div class="log-entry log-info">[INFO] Loading live WebAssembly compiler engine...</div>`;
+            }
         }
 
         function downloadSource() {
@@ -849,28 +964,30 @@ fn connect_outbound(url: String) with [Network] {
 
         function triggerAttack(vector) {
             const log = document.getElementById('redlab-log');
-            const now = Date.now() * 1000;
             switchTab('tab-redlab');
 
+            const vectorMap = { forgery: 0, widening: 1, heartbleed: 2, log4j: 3 };
+            const vecId = vectorMap[vector] !== undefined ? vectorMap[vector] : 0;
+
+            if (studioWasm && studioWasm.ordyn_execute_attack) {
+                const resPtr = studioWasm.ordyn_execute_attack(vecId, BigInt(0));
+                const rawMem = new Uint8Array(studioWasm.memory.buffer);
+                let end = resPtr;
+                while (rawMem[end] !== 0) end++;
+                const parsed = JSON.parse(new TextDecoder().decode(rawMem.subarray(resPtr, end)));
+                log.innerHTML += `<div class="log-entry log-trapped">[${escapeHtml(parsed.kernel_verdict)}] ${escapeHtml(parsed.vector_name)} (${escapeHtml(parsed.enforcement_layer)})</div>`;
+                for (const dline of (parsed.diagnostic_lines || [])) {
+                    log.innerHTML += `<div class="log-entry log-info">${escapeHtml(dline)}</div>`;
+                }
+                log.scrollTop = log.scrollHeight;
+                return;
+            }
+
+            const now = Date.now() * 1000;
             if (vector === 'forgery') {
                 log.innerHTML += `
                     <div class="log-entry log-trapped">[TRAPPED] CapHandle(0x1337) not found in Security Kernel table!</div>
                     <div class="log-entry log-info">Audit: ${now} μs | InfiltratorEntity | Cap: #4919 | Op: Drop | Decision: TRAPPED</div>
-                `;
-            } else if (vector === 'widening') {
-                log.innerHTML += `
-                    <div class="log-entry log-trapped">[TRAPPED] IllegalAttenuation: Authority widening rejected! Cannot expand [Read] to [Read, Write].</div>
-                    <div class="log-entry log-info">Audit: ${now} μs | RestrictedBoundary | Meet-Semilattice Monotonicity Enforced.</div>
-                `;
-            } else if (vector === 'log4j') {
-                log.innerHTML += `
-                    <div class="log-entry log-trapped">[COMPILE-TIME BLOCK] CVE-2021-44228 Log4j Egress Neutralized!</div>
-                    <div class="log-entry log-trapped">Error: UnhandledEffect { effect: "Network" } in pure function 'log_event'.</div>
-                `;
-            } else if (vector === 'heartbleed') {
-                log.innerHTML += `
-                    <div class="log-entry log-trapped">[RUNTIME TRAP] CVE-2014-0160 Heartbleed Over-read Neutralized!</div>
-                    <div class="log-entry log-trapped">Contract Violation: Requires failed (payload_len 65535 exceeds buffer 4).</div>
                 `;
             }
             log.scrollTop = log.scrollHeight;
@@ -882,6 +999,7 @@ fn connect_outbound(url: String) with [Network] {
 
         // Init
         loadExample();
+        initStudioWasm();
     </script>
 </body>
 </html>

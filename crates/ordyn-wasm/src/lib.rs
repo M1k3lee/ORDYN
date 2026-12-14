@@ -9,7 +9,9 @@ use ordyn_effects::EffectAnalyzer;
 use ordyn_guard::{AuditDecision, CapHandle, KernelError, SecurityKernel};
 use ordyn_ir::IrLowerer;
 use ordyn_parser::Parser;
+use ordyn_prover::{ContractProver, VerificationResult};
 use ordyn_red_lab::RedLabTestHarness;
+use ordyn_runtime::WasmBytecodeEmitter;
 use ordyn_types::TypeChecker;
 use serde::Serialize;
 
@@ -32,6 +34,9 @@ struct VerifyResponse {
     stages: Vec<PipelineStage>,
     error_message: Option<String>,
     tir_summary: Option<String>,
+    smt_proofs: Vec<String>,
+    smt_scripts: Vec<String>,
+    wasm_bytes_len: usize,
 }
 
 #[derive(Serialize)]
@@ -92,6 +97,9 @@ pub unsafe extern "C" fn ordyn_verify_source(ptr: *const u8, len: usize) -> *con
                 stages: vec![],
                 error_message: Some("Invalid UTF-8 source input".into()),
                 tir_summary: None,
+                smt_proofs: vec![],
+                smt_scripts: vec![],
+                wasm_bytes_len: 0,
             });
         }
     };
@@ -118,6 +126,9 @@ pub unsafe extern "C" fn ordyn_verify_source(ptr: *const u8, len: usize) -> *con
                 stages,
                 error_message: Some(format!("Parse error: {}", e)),
                 tir_summary: None,
+                smt_proofs: vec![],
+                smt_scripts: vec![],
+                wasm_bytes_len: 0,
             });
         }
     };
@@ -151,6 +162,9 @@ pub unsafe extern "C" fn ordyn_verify_source(ptr: *const u8, len: usize) -> *con
                 stages,
                 error_message: Some(format!("Parser Syntax Error: {}", e)),
                 tir_summary: None,
+                smt_proofs: vec![],
+                smt_scripts: vec![],
+                wasm_bytes_len: 0,
             });
         }
     };
@@ -170,6 +184,9 @@ pub unsafe extern "C" fn ordyn_verify_source(ptr: *const u8, len: usize) -> *con
                         contracts_count += m.contracts.len();
                     }
                 }
+            }
+            ordyn_ast::Declaration::Function(f) => {
+                contracts_count += f.contracts.len();
             }
             ordyn_ast::Declaration::Capability(c) => capabilities.push(c.name.name.clone()),
             ordyn_ast::Declaration::Boundary(b) => boundaries.push(b.name.name.clone()),
@@ -197,6 +214,9 @@ pub unsafe extern "C" fn ordyn_verify_source(ptr: *const u8, len: usize) -> *con
             stages,
             error_message: Some(format!("Type Checking Violation: {}", e)),
             tir_summary: None,
+            smt_proofs: vec![],
+            smt_scripts: vec![],
+            wasm_bytes_len: 0,
         });
     } else {
         stages.push(PipelineStage {
@@ -225,6 +245,9 @@ pub unsafe extern "C" fn ordyn_verify_source(ptr: *const u8, len: usize) -> *con
             stages,
             error_message: Some(format!("Algebraic Effect Error: {}", e)),
             tir_summary: None,
+            smt_proofs: vec![],
+            smt_scripts: vec![],
+            wasm_bytes_len: 0,
         });
     } else {
         stages.push(PipelineStage {
@@ -234,17 +257,122 @@ pub unsafe extern "C" fn ordyn_verify_source(ptr: *const u8, len: usize) -> *con
         });
     }
 
-    // Stage 4: Typed Intermediate Representation (TIR - SSA Lowering)
+    // Stage 4: QF_LIA Formal Contract Prover (Fourier-Motzkin & Gomory GCD)
+    let mut smt_proofs = Vec::new();
+    let mut smt_scripts = Vec::new();
+    let mut proven_count = 0usize;
+    let mut runtime_enforced_count = 0usize;
+
+    for decl in &program.declarations {
+        let (owner, funcs): (String, Vec<&ordyn_ast::FunctionDecl>) = match decl {
+            ordyn_ast::Declaration::Entity(entity) => {
+                let methods = entity
+                    .members
+                    .iter()
+                    .filter_map(|m| {
+                        if let ordyn_ast::EntityMember::Method(f) = m {
+                            Some(f)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                (entity.name.name.clone(), methods)
+            }
+            ordyn_ast::Declaration::Function(f) => ("global".into(), vec![f]),
+            _ => continue,
+        };
+
+        for func in funcs {
+            for res in ContractProver::verify_function(func) {
+                let fn_label = if owner == "global" {
+                    func.name.name.clone()
+                } else {
+                    format!("{}::{}", owner, func.name.name)
+                };
+                match res {
+                    VerificationResult::Proven {
+                        proof_engine,
+                        smt_script,
+                    } => {
+                        proven_count += 1;
+                        smt_proofs.push(format!("[PROVEN] {} -> {}", fn_label, proof_engine));
+                        if !smt_script.is_empty() {
+                            smt_scripts.push(smt_script);
+                        }
+                    }
+                    VerificationResult::Falsified {
+                        explanation,
+                        suggested_fix,
+                        ..
+                    } => {
+                        let fix_note = suggested_fix
+                            .map(|f| format!(" | Suggested Auto-Fix: `{}`", f))
+                            .unwrap_or_default();
+                        let msg = format!(
+                            "Contract Falsified in `{}`: {}{}",
+                            fn_label, explanation, fix_note
+                        );
+                        smt_proofs.push(format!("[FALSIFIED] {}", msg));
+                        stages.push(PipelineStage {
+                            name: "QF_LIA Formal Contract Prover".into(),
+                            status: "FAILED".into(),
+                            details: msg.clone(),
+                        });
+                        return set_response_json(&VerifyResponse {
+                            success: false,
+                            total_declarations: program.declarations.len(),
+                            entities,
+                            capabilities,
+                            boundaries,
+                            contracts_count,
+                            tir_functions: 0,
+                            stages,
+                            error_message: Some(msg),
+                            tir_summary: None,
+                            smt_proofs,
+                            smt_scripts,
+                            wasm_bytes_len: 0,
+                        });
+                    }
+                    VerificationResult::Indeterminate { reason, smt_script } => {
+                        runtime_enforced_count += 1;
+                        smt_proofs.push(format!(
+                            "[RUNTIME_TRAP] {} -> preserved as hardware assertion ({})",
+                            fn_label, reason
+                        ));
+                        if !smt_script.is_empty() {
+                            smt_scripts.push(smt_script);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    stages.push(PipelineStage {
+        name: "QF_LIA Formal Contract Prover".into(),
+        status: "VERIFIED".into(),
+        details: format!(
+            "{} postconditions proven statically, {} non-linear clauses guarded at runtime",
+            proven_count, runtime_enforced_count
+        ),
+    });
+
+    // Stage 5: Typed Intermediate Representation (TIR - Multi-Block CFG Lowering) & WASM 1.0 Codegen
     let mut lowerer = IrLowerer::new();
     match lowerer.lower_program(&program) {
         Ok(tir_module) => {
+            let wasm_bytes = WasmBytecodeEmitter::emit_wasm(&tir_module);
+            let wasm_bytes_len = wasm_bytes.len();
             stages.push(PipelineStage {
-                name: "TIR (SSA) Lowering".into(),
+                name: "TIR Lowering & WASM 1.0 Codegen".into(),
                 status: "VERIFIED".into(),
                 details: format!(
-                    "Lowered {} functions, {} entities into SSA basic blocks",
+                    "Lowered {} functions, {} entities -> emitted {} bytes of WASM 1.0 bytecode",
                     tir_module.functions.len(),
-                    tir_module.entities.len()
+                    tir_module.entities.len(),
+                    wasm_bytes_len
                 ),
             });
 
@@ -259,15 +387,19 @@ pub unsafe extern "C" fn ordyn_verify_source(ptr: *const u8, len: usize) -> *con
                 stages,
                 error_message: None,
                 tir_summary: Some(format!(
-                    "Module lower complete: {} functions, {} entities lowered into SSA IR",
+                    "Compiled {} functions, {} entities -> {} bytes WebAssembly 1.0 Core",
                     tir_module.functions.len(),
-                    tir_module.entities.len()
+                    tir_module.entities.len(),
+                    wasm_bytes_len
                 )),
+                smt_proofs,
+                smt_scripts,
+                wasm_bytes_len,
             })
         }
         Err(e) => {
             stages.push(PipelineStage {
-                name: "TIR (SSA) Lowering".into(),
+                name: "TIR Lowering & WASM 1.0 Codegen".into(),
                 status: "FAILED".into(),
                 details: format!("{}", e),
             });
@@ -282,6 +414,9 @@ pub unsafe extern "C" fn ordyn_verify_source(ptr: *const u8, len: usize) -> *con
                 stages,
                 error_message: Some(format!("IR Lowering Error: {}", e)),
                 tir_summary: None,
+                smt_proofs,
+                smt_scripts,
+                wasm_bytes_len: 0,
             })
         }
     }

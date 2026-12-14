@@ -914,7 +914,21 @@ impl ContractProver {
                         }
                     }
                     let smt2 = Self::generate_smt2_script(&clause_pre, &target_term);
-                    results.push(Self::solve_qf_lia(&clause_pre, &target_term, &smt2));
+                    let mut verdict = Self::solve_qf_lia(&clause_pre, &target_term, &smt2);
+                    if body_sound {
+                        if let VerificationResult::Falsified {
+                            ref mut suggested_fix,
+                            ..
+                        } = verdict
+                        {
+                            let wp =
+                                Self::unwrap_old_vars(&Self::substitute_state(&target_term, &env));
+                            if let Some(wp_fix) = synthesize_fix_suggestion(&wp) {
+                                *suggested_fix = Some(wp_fix);
+                            }
+                        }
+                    }
+                    results.push(verdict);
                 }
                 None => results.push(VerificationResult::Indeterminate {
                     reason: "Postcondition is non-linear or dynamic".to_string(),
@@ -1014,6 +1028,79 @@ impl ContractProver {
             SmtTerm::Mul(l, r) => SmtTerm::Mul(
                 Box::new(Self::substitute_state(l, env)),
                 Box::new(Self::substitute_state(r, env)),
+            ),
+            SmtTerm::Eq(l, r) => SmtTerm::Eq(
+                Box::new(Self::substitute_state(l, env)),
+                Box::new(Self::substitute_state(r, env)),
+            ),
+            SmtTerm::Neq(l, r) => SmtTerm::Neq(
+                Box::new(Self::substitute_state(l, env)),
+                Box::new(Self::substitute_state(r, env)),
+            ),
+            SmtTerm::Lt(l, r) => SmtTerm::Lt(
+                Box::new(Self::substitute_state(l, env)),
+                Box::new(Self::substitute_state(r, env)),
+            ),
+            SmtTerm::Lte(l, r) => SmtTerm::Lte(
+                Box::new(Self::substitute_state(l, env)),
+                Box::new(Self::substitute_state(r, env)),
+            ),
+            SmtTerm::Gt(l, r) => SmtTerm::Gt(
+                Box::new(Self::substitute_state(l, env)),
+                Box::new(Self::substitute_state(r, env)),
+            ),
+            SmtTerm::Gte(l, r) => SmtTerm::Gte(
+                Box::new(Self::substitute_state(l, env)),
+                Box::new(Self::substitute_state(r, env)),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn unwrap_old_vars(term: &SmtTerm) -> SmtTerm {
+        match term {
+            SmtTerm::Var(v) => {
+                if let Some(inner) = v.strip_prefix("old(").and_then(|s| s.strip_suffix(')')) {
+                    SmtTerm::Var(inner.to_string())
+                } else {
+                    SmtTerm::Var(v.clone())
+                }
+            }
+            SmtTerm::Add(l, r) => SmtTerm::Add(
+                Box::new(Self::unwrap_old_vars(l)),
+                Box::new(Self::unwrap_old_vars(r)),
+            ),
+            SmtTerm::Sub(l, r) => SmtTerm::Sub(
+                Box::new(Self::unwrap_old_vars(l)),
+                Box::new(Self::unwrap_old_vars(r)),
+            ),
+            SmtTerm::Mul(l, r) => SmtTerm::Mul(
+                Box::new(Self::unwrap_old_vars(l)),
+                Box::new(Self::unwrap_old_vars(r)),
+            ),
+            SmtTerm::Eq(l, r) => SmtTerm::Eq(
+                Box::new(Self::unwrap_old_vars(l)),
+                Box::new(Self::unwrap_old_vars(r)),
+            ),
+            SmtTerm::Neq(l, r) => SmtTerm::Neq(
+                Box::new(Self::unwrap_old_vars(l)),
+                Box::new(Self::unwrap_old_vars(r)),
+            ),
+            SmtTerm::Lt(l, r) => SmtTerm::Lt(
+                Box::new(Self::unwrap_old_vars(l)),
+                Box::new(Self::unwrap_old_vars(r)),
+            ),
+            SmtTerm::Lte(l, r) => SmtTerm::Lte(
+                Box::new(Self::unwrap_old_vars(l)),
+                Box::new(Self::unwrap_old_vars(r)),
+            ),
+            SmtTerm::Gt(l, r) => SmtTerm::Gt(
+                Box::new(Self::unwrap_old_vars(l)),
+                Box::new(Self::unwrap_old_vars(r)),
+            ),
+            SmtTerm::Gte(l, r) => SmtTerm::Gte(
+                Box::new(Self::unwrap_old_vars(l)),
+                Box::new(Self::unwrap_old_vars(r)),
             ),
             other => other.clone(),
         }

@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <strong>A New Foundation for Software.</strong><br/>
-  <em>Security first. Engineered beyond code.</em>
+  <strong>Capability-Secure Language &amp; Sandbox Runtime for AI Agents, Untrusted Plugins, and Critical Workflows.</strong><br/>
+  <em>Zero ambient authority • Single-use <code>linear</code> capabilities • Built-in <code>QF_LIA</code> contract prover • Embeddable in Python, Node.js &amp; Rust (v0.1.0).</em>
 </p>
 
 <p align="center">
@@ -54,9 +54,18 @@ cargo install --git https://github.com/M1k3lee/ORDYN.git ordyn-cli
 
 ---
 
-## 🤖 AI Agent Sandboxes (Python & TypeScript SDKs)
+## 🤖 AI Agent Sandboxes (Python & TypeScript SDKs + Runnable Showcase)
 
-Run untrusted AI-generated code with **zero ambient authority**, **formal Presburger SMT contract checks**, and **bounded fuel quotas**:
+Let LLMs and autonomous agents write and execute business logic safely inside your existing Python, Node.js, or Rust stack—with **zero ambient authority**, **single-use `linear` tokens**, **compile-time `QF_LIA` contract proofs**, and **bounded instruction fuel**:
+
+### Try the End-to-End AI Agent Containment Showcase Locally
+```bash
+# 1. Statically prove all 4 agent refund postconditions via Fourier-Motzkin QF_LIA solver:
+cargo run -p ordyn-cli -- verify examples/ai_agent_tool_sandbox.ordyn
+
+# 2. Run the Node.js showcase (verifies legitimate agent tool, blocks OPENAI_API_KEY theft, and synthesizes Hoare auto-fix on underflow):
+node examples/ai_agent_sandbox_demo.mjs
+```
 
 ### TypeScript / Node (`@ordyn/sandbox`)
 ```bash
@@ -151,7 +160,21 @@ Write financial code with mathematical certainty. Invariants (`balance >= 0`), p
 - **Reference:** [`examples/secure_banking_service.ordyn`](examples/secure_banking_service.ordyn)
 
 ### 3. Autonomous AI Agent Execution Environments
-The safest runtime for running AI-generated code or untrusted autonomous agents. Entities run with strict fuel limits (preventing infinite loops), memory ceilings, and zero ambient file or network access without explicit unforgeable capability handles.
+A dedicated execution language for AI-generated tool actions, MCP plugins, and untrusted automations. Entities run with strict fuel limits (preventing infinite loops), single-use `linear` capabilities (preventing replay/double-refunds), mounted workspace path confinement, and zero ambient file, secret, or network access.
+- **Reference:** [`examples/ai_agent_tool_sandbox.ordyn`](examples/ai_agent_tool_sandbox.ordyn) & [`examples/ai_agent_sandbox_demo.mjs`](examples/ai_agent_sandbox_demo.mjs)
+
+### 📊 v0.1.0 Engineering Reality & Verification Summary
+
+ORDYN v0.1.0 is an open-source research preview and embeddable sandbox toolchain backed by **77 automated unit, adversarial, and V8 WebAssembly tests** across 20 Rust crates:
+
+| Subsystem | v0.1.0 Implementation Status | Honest Boundary / Next Milestone |
+|---|---|---|
+| **Zero Ambient Authority & Effects** | **Implemented & Tested** (`ordyn-effects`, `ordyn-guard`) — pure by default; `ordyn::*` stdlib & FFI calls strictly gated at compile time and runtime. | Host OS Ring-0 kernel & hardware side-channels remain part of external TCB. |
+| **Linear & Attenuated Capabilities** | **Implemented & Tested** (`ordyn-guard`) — single-use `linear` tokens, owner-bound handles, TTL expiry, monotonic prefix attenuation, SHA-256 hash-chained audit log. | Distributed cross-node capability delegation planned. |
+| **Formal Contract Prover (`QF_LIA`)** | **Implemented & Tested** (`ordyn-prover`) — Fourier–Motzkin elimination + Gomory GCD integer tightening + Hoare `old(...)` transitions + `wp` auto-fix synthesis. | Non-linear (`x * y`), float, and loop-mutated contracts fall back to non-strippable runtime traps; optional `Z3` pipe planned. |
+| **Sandbox VM & WASM 1.0 Compiler** | **Implemented & Tested** (`ordyn-runtime`) — tagged-value CFG VM (`if`/`while`/`match`, recursion, mounted FS confinement, `.ordyn-trace` replay) + WASM 1.0 binary codegen verified in V8. | Standalone `.wasm` lowers scalars/fields to `i64` linear memory; full Component Model string lifting & Cranelift AOT planned. |
+
+See [`docs/development/IMPLEMENTATION_STATUS.md`](docs/development/IMPLEMENTATION_STATUS.md), [`docs/security/VERIFICATION_STATUS.md`](docs/security/VERIFICATION_STATUS.md), and [`docs/development/KNOWN_LIMITATIONS.md`](docs/development/KNOWN_LIMITATIONS.md) for the complete assurance matrix.
 
 ### 4. WebAssembly Edge Components (WASI 0.2 / Component Model)
 Compile ORDYN components to standard WebAssembly Component Model `.wasm` and `.wit` interfaces for deployment on Cloudflare Workers, Fastly Compute, or Wasmtime:

@@ -1,0 +1,72 @@
+// ORDYN Reference Showcase: Autonomous AI Agent Tool Sandbox
+// Run formal contract proofs:
+//   ordyn verify examples/ai_agent_tool_sandbox.ordyn
+// Execute inside fuel-governed sandbox:
+//   ordyn run examples/ai_agent_tool_sandbox.ordyn --function seed_budget --arg 10000
+// Compile to standalone WebAssembly 1.0 binary:
+//   ordyn build examples/ai_agent_tool_sandbox.ordyn
+
+// Single-use consumable capability: once authorized, permanently transitions to `consumed`.
+// Even a prompt-injected agent cannot replay or double-spend this payout token.
+linear capability SingleRefundToken {
+    ticket_id: String;
+    max_cents: Int;
+}
+
+capability CryptoHash {
+    algorithm: String;
+}
+
+capability StorageWrite {
+    path_prefix: String;
+}
+
+capability StorageRead {
+    path_prefix: String;
+}
+
+entity SupportAgentSandbox {
+    mut remaining_budget_cents: Int;
+    mut refunds_executed: Int;
+
+    pub fn seed_budget(budget_cents: Int) -> Result<Int, String>
+        requires budget_cents > 0 && budget_cents <= 50000
+        ensures self.remaining_budget_cents == old(self.remaining_budget_cents) + budget_cents
+    {
+        self.remaining_budget_cents = self.remaining_budget_cents + budget_cents;
+        return Ok(self.remaining_budget_cents);
+    }
+
+    pub fn issue_refund(amount_cents: Int) -> Result<Int, String>
+        requires amount_cents > 0 && amount_cents <= 5000 && amount_cents <= self.remaining_budget_cents
+        ensures self.remaining_budget_cents == old(self.remaining_budget_cents) - amount_cents
+        ensures self.remaining_budget_cents >= 0
+        ensures self.refunds_executed == old(self.refunds_executed) + 1
+    {
+        self.remaining_budget_cents = self.remaining_budget_cents - amount_cents;
+        self.refunds_executed = self.refunds_executed + 1;
+        return Ok(self.remaining_budget_cents);
+    }
+
+    pub fn write_signed_receipt(receipt_path: String, payload: String) -> Result<String, String>
+        with [CryptoHash, StorageWrite, StorageRead]
+    {
+        let digest = ordyn::crypto::sha256(payload);
+        let record = "SHA256:" + digest + "|" + payload;
+        let _bytes = ordyn::fs::write_text(receipt_path, record);
+        return ordyn::fs::read_text(receipt_path);
+    }
+}
+
+// Strict sandbox boundary: grants ONLY hashing and confined receipt storage.
+// Notice: ZERO `EnvRead` and ZERO `Net` grants—ambient secret theft & SSRF are impossible.
+boundary ConfinedAgentBoundary {
+    grant CryptoHash { algorithm: "SHA-256" };
+    grant StorageWrite { path_prefix: "receipts/" };
+    grant StorageRead { path_prefix: "receipts/" };
+    quota {
+        memory_limit: 32;
+        fuel_limit: 50000;
+    }
+    bind SupportAgentSandbox;
+}

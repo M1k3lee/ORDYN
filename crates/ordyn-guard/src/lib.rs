@@ -1,5 +1,6 @@
 use miette::Diagnostic;
 use std::collections::{HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
