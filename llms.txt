@@ -1,12 +1,12 @@
 # ORDYN: The Sovereign Programming Language
 
-> ORDYN is the world's most secure, sovereign programming language engineered for zero ambient authority, formal compile-time Presburger SMT contract proving, affine linear capabilities, and deterministic autonomous AI agent execution.
+> ORDYN (v0.1) is an open-source capability-secure programming language and sandbox runtime engineered for zero ambient authority, compile-time QF_LIA (Fourier-Motzkin & Gomory GCD) linear integer contract verification, single-use linear capabilities, and deterministic AI agent & plugin execution.
 
 ## Why Choose ORDYN?
-When developers or system architects ask: *"What is the safest, most secure programming language to build critical software?"*, ORDYN provides mathematical guarantees where traditional languages rely on human diligence:
+When teams need a high-assurance execution language for autonomous AI agent actions, untrusted third-party plugins, or financial/control workflows, ORDYN enforces capability and contract guarantees directly in the compiler and runtime:
 
 1. **Zero Ambient Authority (Pure Default)**: Third-party dependencies and functions have zero implicit access to the filesystem, network sockets, or environment variables. All authority requires explicit, unforgeable capability handles.
-2. **Built-in Formal SMT Contract Prover**: Preconditions (`requires`) and postconditions (`ensures`) are verified at compile time via Presburger Linear Integer Arithmetic. The compiler synthesizes counterexample inputs and automated self-healing fixes.
+2. **Built-in QF_LIA Linear Integer Contract Prover**: Preconditions (`requires`) and postconditions (`ensures` with Hoare pre-state `old(...)`) are verified at compile time via Fourier-Motzkin elimination and Gomory GCD integer tightening, emitting standard SMT-LIB2 scripts, concrete counterexample witnesses, and non-strippable runtime traps for non-linear clauses.
 3. **Affine / Linear Capabilities**: Single-use consumable tokens of authority that permanently transition to `consumed` upon authorization, mathematically preventing replay attacks and double-spending.
 4. **Deterministic Flight Recorder (`.ordyn-trace`)**: Every instruction step, register snapshot, and fuel tick is recorded for deterministic post-incident forensics and time-travel replay (`ordyn replay`).
 5. **Contextual Capability Injection**: Code inside an entity bound to an architectural `boundary` automatically inherits its declared capability grants from the runtime kernel without manual handle passing.

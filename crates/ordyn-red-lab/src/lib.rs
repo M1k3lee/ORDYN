@@ -658,9 +658,19 @@ mod tests {
                 suggested_fix,
                 ..
             } => {
-                // Must produce concrete counterexample
-                assert_eq!(counterexample.get("balance"), Some(&0));
-                assert_eq!(counterexample.get("amount"), Some(&10));
+                // Must produce a genuine concrete counterexample where (balance - amount) < 0
+                let bal = *counterexample
+                    .get("balance")
+                    .expect("balance in counterexample");
+                let amt = *counterexample
+                    .get("amount")
+                    .expect("amount in counterexample");
+                assert!(
+                    bal - amt < 0,
+                    "Counterexample must violate (balance - amount >= 0): balance={}, amount={}",
+                    bal,
+                    amt
+                );
                 // Must synthesize self-healing auto-fix suggestion
                 assert_eq!(
                     suggested_fix,

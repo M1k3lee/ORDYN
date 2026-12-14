@@ -897,7 +897,18 @@ impl Parser {
                 }
             }
             TokenKind::Ident(_) => {
-                let ident = self.parse_ident()?;
+                let mut ident = self.parse_ident()?;
+                while self.tokens.get(self.cursor).map(|t| &t.kind) == Some(&TokenKind::Colon)
+                    && self.tokens.get(self.cursor + 1).map(|t| &t.kind) == Some(&TokenKind::Colon)
+                {
+                    self.advance();
+                    self.advance();
+                    let seg = self.parse_ident()?;
+                    ident = Ident {
+                        name: format!("{}::{}", ident.name, seg.name),
+                        span: ident.span.merge(seg.span),
+                    };
+                }
                 Expr::Ident(ident)
             }
             TokenKind::LParen => {

@@ -198,7 +198,7 @@ impl Default for TypeChecker {
 
 impl TypeChecker {
     pub fn new() -> Self {
-        Self {
+        let mut tc = Self {
             entities: HashMap::new(),
             capabilities: HashMap::new(),
             interfaces: HashMap::new(),
@@ -206,6 +206,78 @@ impl TypeChecker {
             scopes: vec![HashMap::new()],
             current_return_type: None,
             current_entity: None,
+        };
+        tc.register_builtin_stdlib();
+        tc
+    }
+
+    fn register_builtin_stdlib(&mut self) {
+        let builtins: &[(&str, Vec<Type>, Type, &[&str])] = &[
+            (
+                "ordyn::crypto::sha256",
+                vec![Type::String],
+                Type::String,
+                &["CryptoHash"],
+            ),
+            ("ordyn::clock::now_micros", vec![], Type::Int, &["Clock"]),
+            (
+                "ordyn::env::get",
+                vec![Type::String],
+                Type::Result(Box::new(Type::String), Box::new(Type::String)),
+                &["EnvRead"],
+            ),
+            (
+                "ordyn::storage::get",
+                vec![Type::String],
+                Type::Result(Box::new(Type::String), Box::new(Type::String)),
+                &["StorageRead"],
+            ),
+            (
+                "ordyn::storage::set",
+                vec![Type::String, Type::String],
+                Type::Result(Box::new(Type::Unit), Box::new(Type::String)),
+                &["StorageWrite"],
+            ),
+            (
+                "ordyn::storage::commit",
+                vec![Type::String],
+                Type::Result(Box::new(Type::Int), Box::new(Type::String)),
+                &["StorageWrite"],
+            ),
+            (
+                "ordyn::fs::read_text",
+                vec![Type::String],
+                Type::Result(Box::new(Type::String), Box::new(Type::String)),
+                &["StorageRead"],
+            ),
+            (
+                "ordyn::fs::write_text",
+                vec![Type::String, Type::String],
+                Type::Result(Box::new(Type::Int), Box::new(Type::String)),
+                &["StorageWrite"],
+            ),
+            (
+                "ordyn::http::dispatch",
+                vec![Type::String],
+                Type::Result(Box::new(Type::String), Box::new(Type::String)),
+                &["Net"],
+            ),
+        ];
+
+        for (name, params, ret, effects) in builtins {
+            self.functions.insert(
+                (*name).to_string(),
+                MethodSig {
+                    params: params
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (format!("arg{}", i), t.clone(), false))
+                        .collect(),
+                    return_type: ret.clone(),
+                    effects: effects.iter().map(|e| (*e).to_string()).collect(),
+                    is_pub: true,
+                },
+            );
         }
     }
 
@@ -336,6 +408,26 @@ impl TypeChecker {
                         is_pub: func.is_pub,
                     },
                 );
+            }
+            Declaration::Enum(en) => {
+                let enum_ty = Type::Named(en.name.name.clone());
+                for variant in &en.variants {
+                    let qualified = format!("{}::{}", en.name.name, variant.name.name);
+                    if let Some(payload_ref) = &variant.payload {
+                        let payload_ty = self.resolve_type_ref(payload_ref)?;
+                        self.functions.insert(
+                            qualified,
+                            MethodSig {
+                                params: vec![("payload".to_string(), payload_ty, false)],
+                                return_type: enum_ty.clone(),
+                                effects: Vec::new(),
+                                is_pub: true,
+                            },
+                        );
+                    } else {
+                        self.define_var(&qualified, enum_ty.clone(), false, variant.span);
+                    }
+                }
             }
             _ => {}
         }
@@ -641,11 +733,17 @@ impl TypeChecker {
             Expr::Ident(id) => {
                 if let Some(var) = self.lookup_var(&id.name) {
                     Ok(var.ty.clone())
+                } else if let Some(fn_sig) = self.functions.get(&id.name) {
+                    Ok(Type::Function {
+                        params: fn_sig.params.iter().map(|(_, t, _)| t.clone()).collect(),
+                        return_type: Box::new(fn_sig.return_type.clone()),
+                        effects: fn_sig.effects.clone(),
+                    })
                 } else if self.entities.contains_key(&id.name) {
                     Ok(Type::Entity(id.name.clone()))
                 } else if self.capabilities.contains_key(&id.name) {
                     Ok(Type::Capability(id.name.clone()))
-                } else if id.name == "Ok" || id.name == "Some" {
+                } else if id.name == "Ok" || id.name == "Err" || id.name == "Some" {
                     // Constructor helper
                     Ok(Type::Unknown)
                 } else {
@@ -875,14 +973,14 @@ impl TypeChecker {
             }
             Expr::Old { expr, .. } => self.check_expr(expr),
             Expr::Match { target, arms, .. } => {
-                let _target_ty = self.check_expr(target)?;
+                let target_ty = self.check_expr(target)?;
                 if arms.is_empty() {
                     return Ok(Type::Unit);
                 }
                 let mut common_ty: Option<Type> = None;
                 for arm in arms {
                     self.enter_scope();
-                    self.bind_pattern(&arm.pattern)?;
+                    self.bind_pattern(&arm.pattern, &target_ty)?;
                     let arm_ty = self.check_expr(&arm.body)?;
                     self.exit_scope();
                     if let Some(ref cur) = common_ty {
@@ -910,16 +1008,38 @@ impl TypeChecker {
         }
     }
 
-    fn bind_pattern(&mut self, pat: &Pattern) -> Result<(), TypeError> {
+    fn bind_pattern(&mut self, pat: &Pattern, expected_ty: &Type) -> Result<(), TypeError> {
         match pat {
             Pattern::Ident(id) => {
-                self.define_var(&id.name, Type::Unknown, false, id.span);
+                self.define_var(&id.name, expected_ty.clone(), false, id.span);
             }
             Pattern::Variant {
+                enum_name,
+                variant_name,
                 payload_pattern: Some(inner),
                 ..
             } => {
-                self.bind_pattern(inner)?;
+                let payload_ty = match (enum_name, variant_name.name.as_str(), expected_ty) {
+                    (None, "Ok", Type::Result(ok_ty, _)) => (**ok_ty).clone(),
+                    (None, "Err", Type::Result(_, err_ty)) => (**err_ty).clone(),
+                    (None, "Some", Type::Option(inner_ty)) => (**inner_ty).clone(),
+                    (Some(en), _, _) => {
+                        let qualified = format!("{}::{}", en.name, variant_name.name);
+                        self.functions
+                            .get(&qualified)
+                            .and_then(|sig| sig.params.first().map(|(_, t, _)| t.clone()))
+                            .unwrap_or(Type::Unknown)
+                    }
+                    (None, vname, Type::Named(en_name)) => {
+                        let qualified = format!("{}::{}", en_name, vname);
+                        self.functions
+                            .get(&qualified)
+                            .and_then(|sig| sig.params.first().map(|(_, t, _)| t.clone()))
+                            .unwrap_or(Type::Unknown)
+                    }
+                    _ => Type::Unknown,
+                };
+                self.bind_pattern(inner, &payload_ty)?;
             }
             _ => {}
         }

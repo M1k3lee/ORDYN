@@ -20,19 +20,19 @@
 | **Compiler (Core)** | Parser (`ordyn-parser`)| Implemented | 3 unit/integration tests | Tested | Recursive descent, Pratt expressions |
 | **Compiler (Core)** | Type Checker (`ordyn-types`)| Implemented | 4 unit tests passing | Tested | Scopes, type inference, contracts, mutability |
 | **Compiler (Core)** | Effect Analyzer (`ordyn-effects`)| Implemented | 3 unit tests passing | Tested | Algebraic effects & caller propagation |
-| **Compiler (Core)** | Typed IR (`ordyn-ir`) | Implemented | 1 unit test passing | Tested | SSA form, boundaries, ContractAssert |
+| **Compiler (Core)** | Typed IR (`ordyn-ir`) | Implemented | 2 unit tests passing | Tested | Multi-block CFG (`if`/`while`/`match`), `old(...)` snapshots, boundaries, ContractAssert |
 | **Security (Guard)**| Security Kernel (`ordyn-guard`) | Implemented | 7 unit tests passing | Tested & Hardened | Owner-bound handles, linear single-use tokens, TTL expiration, monotonic attenuation, revocation |
 | **Security (Guard)**| Capability Table | Implemented | Table lookup verified | Tested | Unforgeable 64-bit random handle directory in kernel memory |
 | **Security (Guard)**| Audit Engine | Implemented | 2 unit tests passing | Tested & Hardened | Cryptographic SHA-256 hash-chained tamper-evident audit records |
-| **Compiler Backend**| WASM Emitter (`ordyn-runtime`)| Experimental | 1 unit test passing | Prototype | WASM binary header & MVP bytecode; AOT Cranelift planned |
-| **Execution Host** | Sandbox Runtime (`ordyn-runtime`)| Implemented | 6 unit tests passing | Tested & Hardened | Multi-boundary isolation, contextual capability auto-injection, flight recording, fuel governor |
+| **Compiler Backend**| WASM Emitter (`ordyn-runtime`)| Implemented | V8 WebAssembly verified | Tested | Spec-compliant WASM 1.0 binary codegen with CFG dispatch, linear-memory fields, contract traps, and native fuel global |
+| **Execution Host** | Sandbox Runtime (`ordyn-runtime`)| Implemented | 11 unit & E2E tests | Tested & Hardened | Tagged `RuntimeValue` VM, multi-function calls, capability-gated stdlib & confined filesystem I/O, flight recording, fuel governor |
 | **Execution Host** | Flight Recorder & Time-Travel | Implemented | 1 unit test passing | Tested | Deterministic `.ordyn-trace` JSON generation and `ordyn replay` CLI tool |
 | **Standard Library**| Transactional Storage (`ordyn-stdlib`)| Implemented | 2 unit tests passing | Tested | ACID commit/rollback, capability checks |
 | **Standard Library**| HTTP Transport (`ordyn-stdlib`)| Implemented | 1 unit test passing | Tested | Capability-checked request dispatch |
 | **Package & Forge** | Packaging & Forge (`ordyn-forge`)| Implemented | 4 unit tests passing | Tested | Zero ambient authority, capability diffing, digital signatures |
 | **Language Server** | Language Service (`ordyn-lsp`)| Implemented | 3 unit tests passing | Tested | Diagnostics, document symbols, hover tooltips |
 | **Visual Architecture** | Visual DAG & HTML (`ordyn-visual`)| Implemented | 1 unit test passing | Tested | Mermaid architecture generator, interactive HTML explorer |
-| **Formal SMT Prover** | Contract Prover (`ordyn-prover`)| Implemented | 3 unit tests passing | Tested | SMT-LIB2 generation, Presburger LIA bounds, counterexample & auto-fix synthesis |
+| **Formal SMT Prover** | Contract Prover (`ordyn-prover`)| Implemented | 7 unit tests passing | Tested | SMT-LIB2 generation, QF_LIA Fourier-Motzkin & Gomory GCD integer tightening, Hoare `old(...)` transitions, verified counterexamples |
 | **Foreign Interface** | C-ABI FFI Bridge (`ordyn-ffi`)| Implemented | 4 unit tests passing | Tested | Capability-gated foreign symbols, zero ambient C calls |
 | **Cloud Microservices**| Orbit Framework (`ordyn-orbit`)| Implemented | 3 unit tests passing | Tested | Zero-trust routes, boundary confinement, rate limiting |
 | **WebAssembly Engine** | Browser Runtime (`ordyn-wasm`)| Implemented | In-browser C-ABI exports | Tested | Web playground compiler and live attack executor |

@@ -117,8 +117,28 @@ impl Default for EffectAnalyzer {
 
 impl EffectAnalyzer {
     pub fn new() -> Self {
+        let mut function_effects = HashMap::new();
+        let builtins: &[(&str, &[&str])] = &[
+            ("ordyn::crypto::sha256", &["CryptoHash"]),
+            ("ordyn::clock::now_micros", &["Clock"]),
+            ("ordyn::env::get", &["EnvRead"]),
+            ("ordyn::storage::get", &["StorageRead"]),
+            ("ordyn::storage::set", &["StorageWrite"]),
+            ("ordyn::storage::commit", &["StorageWrite"]),
+            ("ordyn::fs::read_text", &["StorageRead"]),
+            ("ordyn::fs::write_text", &["StorageWrite"]),
+            ("ordyn::http::dispatch", &["Net"]),
+        ];
+        for (name, effs) in builtins {
+            let mut set = EffectSet::empty();
+            for e in *effs {
+                set.insert(Effect::from_name(e));
+            }
+            function_effects.insert((*name).to_string(), set);
+        }
+
         Self {
-            function_effects: HashMap::new(),
+            function_effects,
             entity_method_effects: HashMap::new(),
             interface_method_effects: HashMap::new(),
         }

@@ -54,6 +54,9 @@ enum Commands {
         /// Integer argument for execution
         #[arg(short, long, default_value_t = 100, allow_hyphen_values = true)]
         arg: i64,
+        /// Optional host directory to mount as the capability-gated filesystem sandbox root
+        #[arg(long)]
+        sandbox_dir: Option<PathBuf>,
     },
     /// Package an ORDYN project into a sealed verifiable archive (.ordyn-pkg)
     Package {
@@ -252,10 +255,76 @@ boundary MainBoundary {
             println!("Next steps: cd {} && ordyn verify main.ordyn", name);
         }
         Commands::Repl => {
+            use std::io::{self, BufRead, Write};
             println!("ORDYN Sovereign Interactive REPL v0.1.0");
-            println!("Type an expression or declaration, or 'exit' to quit.");
+            println!("Type an expression (e.g. `14 * 3`) or declaration, or `exit` to quit.");
             println!("Security Kernel: ACTIVE | Zero Ambient Authority: ENFORCED");
-            println!("REPL session initialized. Ready.");
+
+            let stdin = io::stdin();
+            let mut accumulated_decls = String::new();
+            loop {
+                print!("ordyn> ");
+                let _ = io::stdout().flush();
+                let mut line = String::new();
+                match stdin.lock().read_line(&mut line) {
+                    Ok(0) => break, // EOF
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if trimmed == "exit" || trimmed == "quit" {
+                            break;
+                        }
+                        let is_decl = trimmed.starts_with("fn ")
+                            || trimmed.starts_with("pub fn ")
+                            || trimmed.starts_with("entity ")
+                            || trimmed.starts_with("capability ")
+                            || trimmed.starts_with("linear ")
+                            || trimmed.starts_with("boundary ")
+                            || trimmed.starts_with("enum ");
+
+                        let candidate = if is_decl {
+                            format!("{}\n{}\n", accumulated_decls, trimmed)
+                        } else {
+                            let expr = trimmed.trim_end_matches(';');
+                            format!(
+                                "{}\nfn __repl_eval() -> Int {{ return {}; }}\n",
+                                accumulated_decls, expr
+                            )
+                        };
+
+                        let res: std::result::Result<String, String> = (|| {
+                            let mut parser =
+                                Parser::from_source(&candidate).map_err(|e| e.to_string())?;
+                            let program = parser.parse_program().map_err(|e| e.to_string())?;
+                            let mut tc = ordyn_types::TypeChecker::new();
+                            tc.check_program(&program).map_err(|e| e.to_string())?;
+                            let mut ea = ordyn_effects::EffectAnalyzer::new();
+                            ea.analyze_program(&program).map_err(|e| e.to_string())?;
+                            let mut lowerer = ordyn_ir::IrLowerer::new();
+                            let ir = lowerer.lower_program(&program).map_err(|e| e.to_string())?;
+                            if is_decl {
+                                accumulated_decls.push_str(trimmed);
+                                accumulated_decls.push('\n');
+                                Ok("Declaration verified and bound.".to_string())
+                            } else {
+                                let mut rt = SandboxRuntime::new(ir, 100_000, 16);
+                                let val = rt
+                                    .execute_value("__repl_eval", &[])
+                                    .map_err(|e| e.to_string())?;
+                                Ok(format!("=> {}", val))
+                            }
+                        })();
+
+                        match res {
+                            Ok(msg) => println!("{}", msg),
+                            Err(err) => eprintln!("Error: {}", err),
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
         }
         Commands::Check { file } => {
             println!("ORDYN Compiler checking: {}", file.display());
@@ -357,24 +426,8 @@ boundary MainBoundary {
                 };
 
                 for method in method_list {
-                    let mut pre_exprs = Vec::new();
-                    let mut post_exprs = Vec::new();
-
-                    for c in &method.contracts {
-                        match c {
-                            ordyn_ast::ContractClause::Requires(expr, _) => {
-                                pre_exprs.push(expr.clone())
-                            }
-                            ordyn_ast::ContractClause::Ensures(expr, _) => {
-                                post_exprs.push(expr.clone())
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    for post in &post_exprs {
-                        let result =
-                            ordyn_prover::ContractProver::verify_contract(&pre_exprs, post);
+                    let results = ordyn_prover::ContractProver::verify_function(method);
+                    for result in results {
                         match result {
                             ordyn_prover::VerificationResult::Proven { proof_engine, .. } => {
                                 println!(
@@ -449,10 +502,28 @@ boundary MainBoundary {
             );
 
             let manifest_path = out_path.with_extension("ordyn-manifest");
+            let mut granted_caps: Vec<String> = Vec::new();
+            for b in &ir_module.boundaries {
+                for g in &b.grants {
+                    if !granted_caps.contains(g) {
+                        granted_caps.push(g.clone());
+                    }
+                }
+            }
+            let effective_fuel = ir_module
+                .boundaries
+                .iter()
+                .filter_map(|b| b.fuel_limit)
+                .min()
+                .unwrap_or(500_000);
+            let bytecode_sha256 = ordyn_stdlib::CryptoEngine::compute_sha256(&wasm_bytes);
             let manifest_content = format!(
-                "module = \"{}\"\nformat = \"wasm32-wasip2\"\nsize = {}\ncapabilities = [\"NetConnect\", \"AuditLog\"]\nfuel_limit = 500000\n",
+                "module = \"{}\"\nformat = \"wasm32-core-v1\"\nsize = {}\nsha256 = \"{}\"\ncapabilities = {:?}\nfuel_limit = {}\n",
                 out_path.file_stem().unwrap().to_string_lossy(),
-                wasm_bytes.len()
+                wasm_bytes.len(),
+                bytecode_sha256,
+                granted_caps,
+                effective_fuel
             );
             fs::write(&manifest_path, manifest_content).into_diagnostic()?;
             println!("Manifest generated: {}", manifest_path.display());
@@ -461,6 +532,7 @@ boundary MainBoundary {
             file,
             function,
             arg,
+            sandbox_dir,
         } => {
             println!(
                 "ORDYN Runtime executing: {} (fn: {})",
@@ -489,8 +561,11 @@ boundary MainBoundary {
                 .map_err(|e| miette::miette!("{}", e))?;
 
             let mut runtime = SandboxRuntime::new(ir_module, 500_000, 64);
+            if let Some(dir) = sandbox_dir {
+                runtime.mount_sandbox_dir(dir);
+            }
             let result = runtime
-                .execute_function(&function, &[arg])
+                .execute_value(&function, &[ordyn_runtime::RuntimeValue::Int(arg)])
                 .map_err(|e| miette::miette!("{}", e))?;
             println!("Execution completed successfully. Result: {}", result);
             println!("Audit trail events: {}", runtime.audit_log().len());
